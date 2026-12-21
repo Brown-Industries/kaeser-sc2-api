@@ -63,5 +63,11 @@ RUN apk update && \
 COPY --chown=node:node --from=build /usr/src/app/node_modules ./node_modules
 COPY --chown=node:node --from=build /usr/src/app/dist ./dist
 
+# Reports unhealthy when MQTT polling is configured but no compressor poll has
+# succeeded for HEALTH_STALE_AFTER_SEC (default 300). The start period covers
+# the wait for the compressor in WarmupService.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+  CMD node -e "require('http').get('http://127.0.0.1:3004/api/v1/health',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"
+
 # Start the server using the production build
 CMD [ "node", "dist/main.js" ]

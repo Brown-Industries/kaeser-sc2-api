@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { connect } from 'mqtt';
+import { connect, MqttClient } from 'mqtt';
 import { Logger } from 'nestjs-pino';
 import { EventEmitter } from 'events';
 
@@ -9,13 +9,27 @@ export class MqttService extends EventEmitter {
     super();
   }
 
-  private mqttActive;
+  private enabled = false;
+  // Whether the compressor answered the most recent scheduled poll. This is
+  // separate from the broker connection: a compressor outage must never stop
+  // the scheduled jobs from retrying.
+  private compressorOnline = true;
 
-  private mqttClient;
-  private topicRoot;
+  private mqttClient: MqttClient;
+  private topicRoot: string;
 
+  /** True when MQTT is configured, connected or not. */
+  isEnabled(): boolean {
+    return this.enabled;
+  }
+
+  /** True while the client is connected to the broker. */
   isActive(): boolean {
-    return this.mqttActive;
+    return !!this.mqttClient?.connected;
+  }
+
+  isCompressorOnline(): boolean {
+    return this.compressorOnline;
   }
 
   // onModuleInit() {
@@ -30,6 +44,7 @@ export class MqttService extends EventEmitter {
       return;
     }
 
+    this.enabled = true;
     this.topicRoot = process.env.MQTT_TOPIC_ROOT + '/';
 
     const clientId = `majb_${Math.random().toString(16).slice(3)}`;
@@ -54,31 +69,41 @@ export class MqttService extends EventEmitter {
 
     this.mqttClient.on('connect', () => {
       this.logger.log('Connected to MQTT');
-      this.mqttActive = true;
       this.emit('connected');
-      this.mqttClient.publish(
-        this.topicRoot + 'status',
-        Buffer.from(JSON.stringify({ state: 'online' })),
-      );
+      this.publishStatus();
+    });
+
+    this.mqttClient.on('offline', () => {
+      this.logger.warn('MQTT connection lost. Reconnecting.');
     });
 
     this.mqttClient.on('error', (error) => {
       this.logger.error(`MQTT error: ${error}`);
-      this.mqttActive = false;
     });
   }
 
-  setStatus(status: boolean) {
-    this.mqttActive = status;
+  /**
+   * Records whether the compressor is answering and publishes the retained
+   * status topic when that changes. Does not affect the broker connection.
+   */
+  setCompressorStatus(online: boolean) {
+    if (online === this.compressorOnline) return;
+    this.compressorOnline = online;
+    this.publishStatus();
+  }
+
+  private publishStatus() {
+    if (!this.isActive()) return;
     this.mqttClient.publish(
       this.topicRoot + 'status',
-      Buffer.from(JSON.stringify({ state: status ? 'online' : 'offline' })),
+      JSON.stringify({ state: this.compressorOnline ? 'online' : 'offline' }),
+      { qos: 1, retain: true },
     );
   }
 
   // Method to subscribe to a topic and provide a callback
   subscribeToTopic(topic: string, callback: (payload: any) => void): void {
-    if (this.mqttClient && this.mqttActive) {
+    if (this.isActive()) {
       this.mqttClient.subscribe(topic, (err) => {
         if (err) {
           this.logger.error(`Failed to subscribe to topic ${topic}: ${err}`);
@@ -100,7 +125,7 @@ export class MqttService extends EventEmitter {
   }
 
   publish(subTopic: string, payload: string): string {
-    if (!this.mqttActive) return 'MQTT is disabled';
+    if (!this.isActive()) return 'MQTT is disabled';
     const topic = this.topicRoot + subTopic;
     this.mqttClient.publish(topic, payload, { qos: 1, retain: true });
     return `Publishing to ${topic}`;

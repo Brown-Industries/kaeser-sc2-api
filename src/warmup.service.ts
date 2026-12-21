@@ -1,8 +1,4 @@
-import {
-  Injectable,
-  OnApplicationBootstrap,
-  OnModuleInit,
-} from '@nestjs/common';
+import { Injectable, OnModuleInit } from '@nestjs/common';
 import * as http from 'http';
 import { Logger } from 'nestjs-pino';
 
@@ -47,6 +43,10 @@ export class WarmupService implements OnModuleInit {
         } else {
           reject(new Error('Downstream server returned non-200 status code'));
         }
+      });
+
+      req.setTimeout(10000, () => {
+        req.destroy(new Error('Timed out waiting for the compressor'));
       });
 
       req.on('error', (error) => {

@@ -34,6 +34,11 @@ The MQTT configuration is optional, if it is not provided then the service will 
 **MQTT_PASS=mqqtPass** REQUIRED (IF using MQTT): Password to connect to MQTT broker to write data. <br/>
 **MQTT_TOPIC_ROOT=kaeser-sc2-01** REQUIRED (IF using MQTT): The topic to publish the compressor data on. <br/>
 
+Optional tuning:
+**KAESER_TIMEOUT_MS=10000** OPTIONAL: Per-request timeout to the controller. <br/>
+**HEALTH_STALE_AFTER_SEC=300** OPTIONAL: `GET /api/v1/health` returns 503 after this long without a successful poll. <br/>
+**HEALTH_EXIT_AFTER_SEC=900** OPTIONAL: The process exits (for Docker to restart it) after this long without a successful poll. 0 disables. <br/>
+
 ## Support
 I am leaving documentation slim for now as I am not sure many will use this. Please post an issue or reach out for help getting this running or adding data if needed.
 
