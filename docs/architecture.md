@@ -13,7 +13,8 @@ refreshing the web session through `/login.html`.
 - `src/app.module.ts` loads `config/kaeser_sc2.env`, logging, scheduling,
   automapper, the maintenance module, the task scheduler, and MQTT support.
 - `src/modules/maintenance/maintenance.module.ts` registers the outbound
-  `HttpModule` with `baseURL = KAESER_ADDRESS`, a 50 second timeout, keepalive
+  `HttpModule` with `baseURL = KAESER_ADDRESS`, a 10 second timeout
+  (`KAESER_TIMEOUT_MS`), keepalive
   agents, and `maxSockets: 1`. The one-socket limit matters because the
   controller can only handle a small number of concurrent requests.
 - `src/warmup.service.ts` blocks application startup until `GET /login.html` on
@@ -48,6 +49,14 @@ Optional logging:
 LOG_LEVEL=info
 ```
 
+Optional tuning (defaults shown):
+
+```env
+KAESER_TIMEOUT_MS=10000       # per-request timeout to the controller
+HEALTH_STALE_AFTER_SEC=300    # /api/v1/health returns 503 after this long without a good poll
+HEALTH_EXIT_AFTER_SEC=900     # process exits after this long without a good poll; 0 disables
+```
+
 ## HTTP Surface
 
 With the global prefix and URI versioning, the runtime routes are expected under
@@ -55,7 +64,8 @@ With the global prefix and URI versioning, the runtime routes are expected under
 
 | Route | Behavior |
 | --- | --- |
-| `GET /api/v1` | Health check returning `I'm alive!`. |
+| `GET /api/v1` | Liveness check returning `I'm alive!`. |
+| `GET /api/v1/health` | Polling health as JSON. 503 when MQTT polling is configured and no compressor poll has succeeded within `HEALTH_STALE_AFTER_SEC`. The Docker image's `HEALTHCHECK` calls it. |
 | `GET /api/v1/maintenance` | Aggregate data selected by the `data` query parameter. |
 | `GET /api/v1/maintenance/logout` | Sends the compressor session logout command. |
 | `GET /api/v1/maintenance/version` | Reads controller and compressor version metadata. |
@@ -89,8 +99,9 @@ Known aggregate keys:
    `/login.html?...` with `Username`, `Session-Auth`, and SC2 cookies.
 4. It parses `Session-Id` and `Session-Key` from `Set-Cookie`, derives a new
    `Session-Auth`, stores it, and replays the original request.
-5. `ECONNRESET`, `ECONNREFUSED`, or an over-session-limit login response block
-   outbound requests for 60 seconds.
+5. Connection errors (`ECONNRESET`, `ECONNREFUSED`, `EHOSTUNREACH`,
+   `ENETUNREACH`, `ETIMEDOUT`, `ECONNABORTED`, `EAI_AGAIN`, `ENOTFOUND`) or an
+   over-session-limit login response block outbound requests for 60 seconds.
 
 The README warning about one service instance per compressor user comes from
 this session behavior. The controller can reject concurrent use of the same
@@ -125,15 +136,28 @@ If MQTT is configured, `MqttService` publishes retained QoS 1 messages under
 | Schedule | Topic suffix | Payload wrapper |
 | --- | --- | --- |
 | Every second | `operational-data` | `{ "operational-data": ... }` |
-| Every 10 seconds | `status` only if session bump changes state | Session keepalive via `bumpSession()` |
+| Every 10 seconds | none | Session keepalive via `bumpSession()` |
 | Every minute | `maintenance-timers` | `{ "maintenance-timers": ... }` |
 | Every minute | `messages` | `{ "messages": ... }` |
 | Every minute | `operating-hours` | `{ "operating-hours": ... }` |
 | Every minute | `led-data` | `{ "led-data": ... }` |
 
-The MQTT Last Will publishes `{ "state": "offline" }` to
-`${MQTT_TOPIC_ROOT}/status`; successful connection publishes `{ "state":
-"online" }`.
+Scheduled jobs run only while the client is connected to the broker, and each
+job runs one request at a time, never queueing behind a hung one.
+
+`${MQTT_TOPIC_ROOT}/status` is retained and carries `{ "state": "online" }` or
+`{ "state": "offline" }`:
+
+- The MQTT Last Will publishes `offline` if the service drops off the broker.
+- A failed operational poll publishes `offline`. Polling then retries with
+  back-off (1 s doubling to 60 s, on top of the interceptor's 60 second block)
+  and publishes `online` on the first good poll. The broker connection is
+  tracked separately, so a compressor outage never stops the retries.
+- On every broker (re)connect the service republishes the current state.
+
+If MQTT is configured and no poll has succeeded for `HEALTH_EXIT_AFTER_SEC`, the
+process exits so Docker's restart policy starts a fresh one. This is a backstop
+for failures the back-off does not cover.
 
 ## Compatibility Notes
 
@@ -144,7 +168,6 @@ The MQTT Last Will publishes `{ "state": "offline" }` to
   Maintenance dates are assumed to be `MM/DD/YY`.
 - `GET /maintenance/logout` sends a controller logout command, but the cached
   interceptor session fields are not explicitly cleared.
-- If a scheduled compressor read fails while MQTT is active, `TaskService` sets
-  MQTT status false. Because scheduled jobs first check `mqttService.isActive()`,
-  this can prevent later scheduled recovery attempts until something else
-  changes the MQTT status.
+- Before 0.3.3 a single failed operational poll cleared the same flag that meant
+  "MQTT connected", which stopped every scheduled job until a restart (63 days
+  of missing telemetry from 2026-10-19; platform-meta#183).

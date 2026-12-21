@@ -13,7 +13,8 @@ import * as Agent from 'agentkeepalive';
       envFilePath: 'config/kaeser_sc2.env',
     }),
     HttpModule.register({
-      timeout: 50000,
+      // Fail a hung controller request quickly so the scheduled poll can retry.
+      timeout: Number(process.env.KAESER_TIMEOUT_MS) || 10000,
       maxRedirects: 5,
       baseURL: process.env.KAESER_ADDRESS,
       proxy: false,

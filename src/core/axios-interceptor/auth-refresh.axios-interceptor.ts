@@ -10,6 +10,19 @@ import { Logger } from 'nestjs-pino';
 import { firstValueFrom, timer } from 'rxjs';
 import { Cookie } from 'src/modules/shared/Cookie';
 
+// Network errors that mean the controller is unreachable. Each starts the
+// 60 second block so callers fail fast instead of piling up requests.
+export const CONNECTION_ERROR_CODES = new Set([
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ETIMEDOUT',
+  'ECONNABORTED',
+  'EAI_AGAIN',
+  'ENOTFOUND',
+]);
+
 @Injectable()
 export class AuthRefreshInterceptor extends AxiosInterceptor {
   private COMP_ADDRESS = '';
@@ -68,11 +81,15 @@ export class AuthRefreshInterceptor extends AxiosInterceptor {
     this.httpService.axiosRef.interceptors.response.use(
       (response) => response,
       (error: AxiosError) => {
-        if (error.code === 'ECONNRESET' || error.code === 'ECONNREFUSED') {
+        if (CONNECTION_ERROR_CODES.has(error.code)) {
           if (this.startConnectionBlockingPeriod()) {
-            this.logger.error('Connection Error. Delaying requests');
+            this.logger.error(
+              `Connection Error (${error.code}). Delaying requests`,
+            );
           }
-          return Promise.reject(new Error('Connection was reset!'));
+          return Promise.reject(
+            new Error(`Compressor connection error: ${error.code}`),
+          );
         }
         return Promise.reject(error);
       },
