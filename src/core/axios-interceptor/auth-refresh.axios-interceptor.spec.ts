@@ -106,4 +106,31 @@ describe('AuthRefreshInterceptor', () => {
 
     jest.useRealTimers();
   });
+
+  it.each(['EHOSTUNREACH', 'ETIMEDOUT', 'ECONNABORTED'])(
+    'blocks requests for a minute after %s',
+    async (code) => {
+      jest.useFakeTimers();
+      const { httpService, interceptor, logger } = buildInterceptor();
+      const [, onRejected] =
+        httpService.axiosRef.interceptors.response.use.mock.calls[0];
+
+      await expect(onRejected({ code })).rejects.toThrow(
+        `Compressor connection error: ${code}`,
+      );
+      expect(logger.error).toHaveBeenCalledWith(
+        `Connection Error (${code}). Delaying requests`,
+      );
+      const request = () =>
+        interceptor.requestFulfilled()({
+          headers: {},
+          url: '/json.json',
+        } as any);
+      expect(request).toThrow(HttpException);
+
+      jest.advanceTimersByTime(60000);
+      expect(request).not.toThrow();
+      jest.useRealTimers();
+    },
+  );
 });

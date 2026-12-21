@@ -8,6 +8,7 @@ import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { TaskModule } from './core/task/task.module';
 import { MqttModule } from './core/mqtt/mqtt.module';
+import { HealthModule } from './core/health/health.module';
 import { MaintenanceModule } from './modules/maintenance/maintenance.module';
 import { WarmupService } from './warmup.service';
 
@@ -39,6 +40,7 @@ import { WarmupService } from './warmup.service';
     TaskModule,
     MaintenanceModule,
     MqttModule,
+    HealthModule,
   ],
   controllers: [AppController],
   providers: [AppService, WarmupService],
